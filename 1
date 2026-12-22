@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Ruleta Jujutsu</title>
+<link rel="manifest" href="manifest.json">
+<meta name="theme-color" content="#0a0d12">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  :root {
+    --bg:#0a0d12; --panel:#141a23; --borde:#232c38;
+    --texto:#e9eef6; --muted:#8b98ab; --acento:#f5b301;
+  }
+  html, body { margin:0; padding:0; height:100%; }
+  body {
+    min-height:100vh; padding:16px;
+    background: radial-gradient(1200px 700px at 50% -20%, #1d2836, var(--bg) 65%) fixed;
+    color: var(--texto);
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    gap: 18px;
+  }
+  h1 { margin:0; font-size:20px; text-align:center; letter-spacing:-.02em; }
+
+  .btn {
+    width: 100%; max-width: 420px;
+    padding: 22px;
+    font-size: 18px; font-weight: 800; font-family: inherit;
+    background: var(--acento); color: #14181f;
+    border: none; border-radius: 16px; cursor: pointer;
+    transition: transform .08s;
+    box-shadow: 0 10px 30px rgba(245,179,1,.25);
+  }
+  .btn:active { transform: scale(.97); }
+
+  #fichaWrap {
+    width: 100%; max-width: 420px;
+    display: none;
+    background: #0d121a;
+    border: 1px solid var(--borde);
+    border-radius: 12px;
+    padding: 14px;
+    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    font-size: 13px; line-height: 1.5;
+    white-space: pre-wrap; word-break: break-word;
+    color: #d6deea;
+    animation: fade .3s ease;
+  }
+  #fichaWrap.show { display: block; }
+  @keyframes fade { from { opacity:0; transform: translateY(10px); } to { opacity:1; transform:none; } }
+
+  .toast {
+    position: fixed; left: 50%; bottom: 24px;
+    transform: translate(-50%, 20px);
+    background: #1f2937; border: 1px solid #334155;
+    color: var(--texto); padding: 10px 20px;
+    border-radius: 999px; font-size: 14px; font-weight: 700;
+    opacity: 0; pointer-events: none; transition: all .25s; z-index: 100;
+  }
+  .toast.visible { opacity: 1; transform: translate(-50%, 0); }
+</style>
+</head>
+<body>
+  <h1>⛩️ Ruleta Jujutsu ⛩️</h1>
+  <button class="btn" id="btnTirada">🎲 Generar ficha</button>
+  <div id="fichaWrap"></div>
+  <div class="toast" id="toast"></div>
+
+<script>
+/* ==================== CONFIG ==================== */
+const EM_RANGOS = {
+  "Poca energía maldita":  [1000, 2000],
+  "Normal":                [2000, 3000],
+  "Mucha energía maldita": [3000, 4000],
+};
+const RECARGA_VALOR = {
+  "Recarga baja": 50, "Recarga normal": 100, "Recarga alta": 200,
+};
+const WHEELS = {
+  fisico: { slices: [
+    { label:"Dotado físicamente", w:1 },
+    { label:"Restricción celestial", w:0.1 },
+    { label:"Débil físicamente", w:1 },
+    { label:"Normal", w:1 },
+  ]},
+  energia: { slices: [
+    { label:"Mucha energía maldita", w:0.5 },
+    { label:"Poca energía maldita", w:0.3333 },
+    { label:"Normal", w:0.5 },
+  ]},
+  recarga: { slices: [
+    { label:"Recarga alta", w:1 },
+    { label:"Recarga baja", w:1 },
+    { label:"Recarga normal", w:1 },
+  ]},
+  rasgos_bool: { slices: [
+    { label:"Yes", w:0.2 },
+    { label:"No", w:0.5 },
+  ]},
+  rasgos_avanzados: { slices: [
+    { label:"Maldición", w:0.2 },
+    { label:"Energía maldita", w:0.3333 },
+    { label:"Útero maldito", w:0.5 },
+    { label:"Shikigami", w:1 },
+    { label:"Dos Rituales", w:0.1 },
+    { label:"Canasta hueca", w:1 },
+    { label:"Prodigio", w:1 },
+    { label:"Ritual inverso", w:1 },
+    { label:"Entendimiento", w:1 },
+    { label:"Técnica canon", w:1 },
+  ]},
+  variantes: { slices: [
+    { label:"Toji", w:1 },
+    { label:"Mechamaru", w:1 },
+  ]},
+  n_tiradas: { slices: [
+    { label:"1", w:1 }, { label:"2", w:1 }, { label:"3", w:1 },
+  ]},
+};
+const CLANES = [
+  { label:"Zenin", w:1, bonus:"+10% Fuerza y Resistencia" },
+  { label:"Kamo", w:0.5, bonus:"Inmunidad a venenos y desangrado · +10% Resistencia" },
+  { label:"Inumaki", w:0.3333, bonus:"+10% Resistencia" },
+  { label:"Kashimo", w:0.2, bonus:"EM con propiedades eléctricas" },
+  { label:"Gojo", w:0.1, bonus:"+30% EM" },
+];
+
+/* ==================== MOTOR ==================== */
+function pickWeighted(slices) {
+  const total = slices.reduce((a,s)=>a+s.w,0);
+  let r = Math.random()*total;
+  for (const s of slices) { r -= s.w; if (r <= 0) return s.label; }
+  return slices[slices.length-1].label;
+}
+function pickWeightedUnique(slices, yaElegidos) {
+  const disp = slices.filter(s => !yaElegidos.includes(s.label));
+  if (!disp.length) return null;
+  return pickWeighted(disp);
+}
+function randInt(min,max){ return Math.floor(Math.random()*(max-min+1))+min; }
+
+/* ==================== FLUJO ==================== */
+function ejecutarTirada() {
+  const fisico = pickWeighted(WHEELS.fisico.slices);
+  let variante = null;
+  if (fisico === "Restricción celestial")
+    variante = pickWeighted(WHEELS.variantes.slices);
+
+  const energia = pickWeighted(WHEELS.energia.slices);
+  let emValor;
+  if (variante === "Mechamaru") emValor = 15000;
+  else { const [min,max] = EM_RANGOS[energia]; emValor = randInt(min,max); }
+
+  const recarga = pickWeighted(WHEELS.recarga.slices);
+  const recargaValor = RECARGA_VALOR[recarga];
+
+  const clan = pickWeighted(CLANES);
+  const clanInfo = CLANES.find(c => c.label === clan);
+  const emFinal = clan === "Gojo" ? Math.round(emValor*1.3) : emValor;
+
+  const tieneRasgos = pickWeighted(WHEELS.rasgos_bool.slices) === "Yes";
+  let rasgos = [];
+  if (tieneRasgos) {
+    const n = parseInt(pickWeighted(WHEELS.n_tiradas.slices),10);
+    const max = Math.min(n, WHEELS.rasgos_avanzados.slices.length);
+    for (let i=0;i<max;i++){
+      const e = pickWeightedUnique(WHEELS.rasgos_avanzados.slices, rasgos);
+      if (!e) break;
+      rasgos.push(e);
+    }
+  }
+  return construirFicha({fisico,variante,energia,emValor,emFinal,recarga,recargaValor,clan,clanInfo,tieneRasgos,rasgos});
+}
+
+function construirFicha(d) {
+  const emTexto = d.variante === "Mechamaru"
+    ? "Restringido físico — 15000 EM"
+    : `${d.energia} — ${d.emFinal} EM` +
+      (d.clan==="Gojo" && d.emFinal!==d.emValor ? ` (base ${d.emValor} × 1.30)` : "");
+  const rasgosTxt = d.tieneRasgos ? "Sí" : "No";
+  const bonusTxt = (d.tieneRasgos && d.rasgos.length) ? d.rasgos.join(", ") : "—";
+  return [
+    "╔═══━━━━ ༺⚔️༻ ━━━━═══╗",
+    "⛩️༒︎FICHA DE VENTAJAS༒︎⛩️",
+    "╚═════════════════════╝",
+    "",
+    "──────────⊱⛩️⊰──────────",
+    "`CUERPO Y ENERGÍA:`",
+    "",
+    `✧ Cuerpo físico: ${d.fisico}`,
+    "",
+    `✧ Energía maldita: ${emTexto}`,
+    "",
+    `✧ Recarga: ${d.recargaValor} (${d.recarga})`,
+    "",
+    "──────────⊱⛩️⊰──────────",
+    "`CLAN Y RASGOS:`",
+    "",
+    `✧ Clan: ${d.clan} (${d.clanInfo.bonus}) · 0/5 sin líder`,
+    "",
+    `✧ Rasgos avanzados: ${rasgosTxt}`,
+    "",
+    `✧ Bonus: ${bonusTxt}`,
+    "",
+    "╔═══════ ༺𖤍༻═══════╗",
+  ].join("\n");
+}
+
+/* ==================== UI ==================== */
+const $ = s => document.querySelector(s);
+function toast(msg){
+  const el = $('#toast'); el.textContent = msg;
+  el.classList.add('visible');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(()=>el.classList.remove('visible'),2000);
+}
+
+$('#btnTirada').addEventListener('click', ()=>{
+  const ficha = ejecutarTirada();
+  const wrap = $('#fichaWrap');
+  wrap.textContent = ficha;
+  wrap.classList.add('show');
+  // Auto-copiar al portapapeles
+  if (navigator.clipboard) {
+    navigator.clipboard.writeText(ficha)
+      .then(()=>toast('Ficha copiada ✓'))
+      .catch(()=>{});
+  }
+});
+
+// PWA service worker
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('./sw.js');
+}
+</script>
+</body>
+</html>
